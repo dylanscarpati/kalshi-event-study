@@ -12,6 +12,7 @@ next to each feed say what was observed.
 from __future__ import annotations
 
 import json
+import re
 from dataclasses import dataclass
 from typing import Callable
 
@@ -37,6 +38,12 @@ class Feed:
     reply: Callable[[str], str | None] | None = None
     # A function that returns True when a message asks the client to reconnect.
     reconnect_when: Callable[[str], bool] | None = None
+    # A function that makes a new gap detector; the recorder calls it once for each
+    # connection. A detector is given every message and returns a short description when
+    # the message shows that an earlier one was missed, otherwise None. Only for feeds
+    # that send one full book and then changes: there a missed message leaves the book
+    # wrong until the next connection, so the recorder reconnects at once.
+    gap_detector: Callable[[], Callable[[str], str | None]] | None = None
     # A text sent every keepalive_every_s seconds. Empty means none.
     keepalive_message: str = ""
     keepalive_every_s: float = 0.0
@@ -69,6 +76,78 @@ def _cryptocom_heartbeat_reply(raw: str) -> str | None:
     )
 
 
+# The gap detectors below never parse a whole message: the recorder must stay fast, and
+# Coinbase's first message is about 4 MB. Each looks for its sequence numbers with a regular
+# expression in the first or last few hundred characters, where the exchange writes them. A
+# message without the pattern is ignored, so an unexpected format can never cause a reconnect.
+
+_COINBASE_NUMBER = re.compile(r'"sequence_num":(\d+)')
+_GEMINI_NUMBERS = re.compile(r'"e":"depthUpdate".{0,100}?"U":(\d+),"u":(\d+)')
+_CRYPTOCOM_NUMBERS = re.compile(r'"u":(\d+)(?:,"pu":(\d+))?')
+
+
+def _coinbase_gap_detector() -> Callable[[str], str | None]:
+    """Every message on a connection carries sequence_num, counting from 0 by one."""
+    expected = 0
+
+    def missed(raw: str) -> str | None:
+        nonlocal expected  # like a lambda capturing a variable by reference in C++
+        found = _COINBASE_NUMBER.search(raw, 0, 300)
+        if found is None:
+            return None
+        number = int(found.group(1))
+        gap = None
+        if number != expected:
+            gap = f"sequence number {expected} expected, {number} received"
+        expected = number + 1
+        return gap
+
+    return missed
+
+
+def _gemini_gap_detector() -> Callable[[str], str | None]:
+    """Consecutive updates overlap: an update's U is at most the previous update's u."""
+    last: int | None = None
+
+    def missed(raw: str) -> str | None:
+        nonlocal last
+        found = _GEMINI_NUMBERS.search(raw, 0, 300)
+        if found is None:
+            return None
+        first_number, last_number = int(found.group(1)), int(found.group(2))
+        if last is not None and last_number <= last:
+            return None  # older than what was already received: stale, not a gap
+        gap = None
+        if last is not None and first_number > last:
+            gap = f"update numbers {last + 1} to {first_number - 1} missing"
+        last = last_number
+        return gap
+
+    return missed
+
+
+def _cryptocom_gap_detector() -> Callable[[str], str | None]:
+    """Each update carries u and pu, the u of the update before it. The full book carries
+    only u. Both are near the end of the message."""
+    last: int | None = None
+
+    def missed(raw: str) -> str | None:
+        nonlocal last
+        found = _CRYPTOCOM_NUMBERS.search(raw, max(0, len(raw) - 200))
+        if found is None:
+            return None
+        number = int(found.group(1))
+        gap = None
+        if found.group(2) is not None:  # an update, not the full book
+            previous = int(found.group(2))
+            if last is not None and previous != last:
+                gap = f"update {number} follows {previous}, but the last one received was {last}"
+        last = number
+        return gap
+
+    return missed
+
+
 def _bitstamp_asks_to_reconnect(raw: str) -> bool:
     """Bitstamp sends this event before maintenance; clients should reconnect."""
     return len(raw) < 300 and "bts:request_reconnect" in raw
@@ -91,6 +170,7 @@ FEEDS: dict[str, Feed] = {
         reconnect_offset_s=300,
         ping_interval_s=None,
         stale_after_s=10,
+        gap_detector=_coinbase_gap_detector,
     ),
     # Version 2 book channel at the deepest public depth, 1000 levels a side.
     # Full book on subscribe; each message carries a CRC32 checksum of the top
@@ -138,6 +218,7 @@ FEEDS: dict[str, Feed] = {
         reconnect_offset_s=360,
         ping_interval_s=20,
         stale_after_s=10,
+        gap_detector=_gemini_gap_detector,
     ),
     # 50 levels a side is the deepest book offered. Full book on subscribe,
     # then changes carrying u and pu (the previous u) for detecting a missed
@@ -155,6 +236,7 @@ FEEDS: dict[str, Feed] = {
         stale_after_s=15,
         subscribe_delay_s=1.0,
         reply=_cryptocom_heartbeat_reply,
+        gap_detector=_cryptocom_gap_detector,
     ),
     # Every message is a full book of up to 200 levels a side, about ten a
     # second, numbered by sequenceNumberRange so a missed one is detectable.

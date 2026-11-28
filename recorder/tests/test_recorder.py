@@ -670,3 +670,92 @@ def test_planned_reconnects_avoid_the_minutes_before_each_quarter_hour(
 ):
     quarter = 1_800_000_000 - (1_800_000_000 % 900)
     assert REAL_MAY_RECONNECT_ON_PURPOSE(quarter + seconds_into_quarter) is allowed
+
+
+# --------------------------------------------------------------------------
+# A missed message: reconnect at once, because only a new connection brings
+# a new full book
+# --------------------------------------------------------------------------
+
+
+def counting_detector():
+    """A detector for messages that are whole numbers counting up by one."""
+    expected = [None]
+
+    def missed(raw):
+        if not raw.isdigit():
+            return None
+        number, wanted = int(raw), expected[0]
+        expected[0] = number + 1
+        return None if wanted is None or number == wanted else f"{wanted} expected"
+
+    return missed
+
+
+def test_reconnects_at_once_when_a_message_was_missed(tmp_path):
+    with PretendExchange(send_then_wait("1", "2", "4"), send_then_wait("1")) as exchange:
+        feed = feed_for(exchange, gap_detector=counting_detector)
+        with Recording(feed, tmp_path) as recording:
+            wait_for(lambda: exchange.connections >= 2 and len(exchange.received) >= 2)
+            time.sleep(0.1)
+
+    first, second = recording.files()[:2]
+    assert summary(first) == [
+        "connected", "sent", "1", "2", "4", "gap_detected", "requested_reconnect",
+    ]  # fmt: skip
+    assert first[5]["reason"] == "3 expected"
+    assert "gap_detected" not in summary(second)  # a fresh detector, a fresh count
+    assert exchange.connections == 2  # one reconnect, not a flood
+
+
+def test_a_second_gap_soon_after_waits_before_reconnecting(tmp_path, monkeypatch):
+    # If a detector were ever wrong about every connection, reconnecting each time would
+    # leave almost nothing recorded. So gap reconnects are spaced out.
+    monkeypatch.setattr(recorder, "GAP_RECONNECT_EVERY_S", 0.6)
+    with PretendExchange(send_then_wait("1", "3")) as exchange:  # every connection has a gap
+        feed = feed_for(exchange, gap_detector=counting_detector)
+        with Recording(feed, tmp_path) as recording:
+            wait_for(lambda: exchange.connections >= 2)
+            time.sleep(0.3)
+            assert exchange.connections == 2  # the second gap has not caused a reconnect yet
+            wait_for(lambda: exchange.connections >= 3)  # after the wait, it does
+
+    second = recording.files()[1]
+    assert summary(second)[:5] == ["connected", "sent", "1", "3", "gap_detected"]
+    assert summary(second)[-1] == "requested_reconnect"
+    waited_ns = second[-1]["wall_ns"] - second[4]["wall_ns"]
+    assert waited_ns >= 0.2e9
+
+
+def test_a_gap_check_that_fails_is_switched_off_and_recording_continues(tmp_path):
+    def broken_detector():
+        def missed(raw):
+            raise ValueError("a bug in the check")
+
+        return missed
+
+    with PretendExchange(send_then_wait("1", "2", "3")) as exchange:
+        feed = feed_for(exchange, gap_detector=broken_detector)
+        with Recording(feed, tmp_path) as recording:
+            wait_for(lambda: len(exchange.received) >= 1)
+            time.sleep(0.2)
+
+    assert exchange.connections == 1
+    (records,) = recording.files()
+    assert summary(records)[:6] == ["connected", "sent", "1", "gap_check_failed", "2", "3"]
+
+
+def test_a_gap_reconnect_loses_nothing_already_received(tmp_path):
+    counts = []
+    with PretendExchange(stream_until_closed(counts)) as exchange:
+        feed = feed_for(exchange, gap_detector=lambda: lambda raw: "gap" if raw == "m50" else None)
+        with Recording(feed, tmp_path) as recording:
+            wait_for(lambda: exchange.connections >= 2)
+            time.sleep(0.1)
+
+    first = recording.files()[0]
+    assert "requested_reconnect" in summary(first)
+    written = [r["raw"] for r in first if "event" not in r]
+    # Every message the exchange got out is on the tape, once, in order.
+    assert written == [f"m{n}" for n in range(counts[0])]
+    assert counts[0] > 50

@@ -47,6 +47,12 @@ MIN_CONNECTION_S = 60
 # (stopping, reconnecting, keep-alives) at least this often.
 POLL_S = 1.0
 
+# A missed message on a feed that sends changes leaves its book wrong until the next
+# connection, so the recorder reconnects at once. Such reconnects are at least this far
+# apart: if a gap check were ever wrong about every connection, reconnecting each time
+# would leave almost nothing recorded. A gap seen sooner is acted on when the time is up.
+GAP_RECONNECT_EVERY_S = 600.0
+
 OPEN_TIMEOUT_S = 20.0  # give up on a connection attempt after this long
 CLOSE_TIMEOUT_S = 2.0  # wait this long for a polite goodbye when leaving
 
@@ -153,9 +159,18 @@ def download_full_book(url: str, results: queue.Queue) -> None:
 
 
 def record_messages(
-    feed: Feed, tape: Tape, connection, reconnect_at_s: float, stop: threading.Event
+    feed: Feed,
+    tape: Tape,
+    connection,
+    reconnect_at_s: float,
+    stop: threading.Event,
+    gap_reconnect_from_mono: float = 0.0,
 ) -> str:
-    """Write down everything one open connection delivers. Returns why it ended."""
+    """Write down everything one open connection delivers. Returns why it ended.
+
+    gap_reconnect_from_mono is the earliest moment (monotonic clock) at which a missed
+    message may cause a reconnect.
+    """
 
     def send(text: str) -> None:
         connection.send(text)
@@ -174,11 +189,17 @@ def record_messages(
     if feed.rest_snapshot_url:
         next_snapshot_mono = now_mono + feed.rest_snapshot_after_s
     downloads: queue.Queue = queue.Queue()  # finished downloads, from their thread
+    # A fresh gap detector for this connection, if the feed has one.
+    find_gap = feed.gap_detector() if feed.gap_detector is not None else None
+    gap_seen = False
 
     while True:
         if stop.is_set():
             tape.event("stopped")
             return "stopped"
+        if gap_seen and time.monotonic() >= gap_reconnect_from_mono:
+            tape.event("requested_reconnect", reason="a message was missed")
+            return "gap"
         now_s = time.time()
         if now_s >= reconnect_at_s and may_reconnect_on_purpose(now_s):
             tape.event("planned_reconnect")
@@ -204,6 +225,16 @@ def record_messages(
                 if feed.reconnect_when(message):
                     tape.event("requested_reconnect")
                     return "requested"
+            if find_gap is not None and isinstance(message, str):
+                try:
+                    gap = find_gap(message)
+                except Exception as error:  # a bug in a check must never stop the recording
+                    tape.event("gap_check_failed", detail=repr(error))
+                    find_gap = None
+                else:
+                    if gap is not None:
+                        tape.event("gap_detected", reason=gap)
+                        gap_seen = True  # acted on at the top of the loop
         elif now_mono - last_message_mono > feed.stale_after_s:
             tape.event("stale", silent_s=round(now_mono - last_message_mono, 3))
             return "stale"
@@ -247,7 +278,11 @@ def write_what_is_left(connection, tape: Tape) -> None:
 
 
 def record_connection(
-    feed: Feed, tape: Tape, reconnect_at_s: float, stop: threading.Event
+    feed: Feed,
+    tape: Tape,
+    reconnect_at_s: float,
+    stop: threading.Event,
+    gap_reconnect_from_mono: float = 0.0,
 ) -> str:
     """Open one connection, record it into a new file, and close both.
 
@@ -264,7 +299,9 @@ def record_connection(
         tape.open_new()
         try:
             try:
-                outcome = record_messages(feed, tape, connection, reconnect_at_s, stop)
+                outcome = record_messages(
+                    feed, tape, connection, reconnect_at_s, stop, gap_reconnect_from_mono
+                )
             except ConnectionClosed as closed:
                 tape.event("disconnected", reason=str(closed))
                 outcome = "disconnected"
@@ -289,13 +326,14 @@ def run(
     """Record a feed until stop is set, reconnecting whenever a connection ends."""
     tape = Tape(data_dir, feed.name)
     failures = 0
+    gap_reconnect_from_mono = 0.0  # a missed message may cause a reconnect from this moment
     while not stop.is_set():
         reconnect_at_s = next_planned_reconnect(
             time.time() + MIN_CONNECTION_S, reconnect_period_s, feed.reconnect_offset_s
         )
         started_mono = time.monotonic()
         try:
-            outcome = record_connection(feed, tape, reconnect_at_s, stop)
+            outcome = record_connection(feed, tape, reconnect_at_s, stop, gap_reconnect_from_mono)
         except DiskFull as full:
             log(feed, f"not recording: {full}")
             stop.wait(DISK_FULL_WAIT_S)
@@ -312,9 +350,12 @@ def run(
             outcome = "unexpected error"
             log(feed, traceback.format_exc())
 
-        if outcome in ("planned", "stopped"):
+        if outcome == "gap":
+            log(feed, "a message was missed; reconnecting for a new full book")
+            gap_reconnect_from_mono = time.monotonic() + GAP_RECONNECT_EVERY_S
+        if outcome in ("planned", "stopped", "gap"):
             failures = 0
-            continue  # reconnect at once; nothing went wrong
+            continue  # reconnect at once; nothing is wrong with the connection itself
         # Everything else waits before reconnecting, including a reconnect the
         # exchange asked for: an exchange that keeps asking at once would
         # otherwise get a flood of connections, and could ban the address.
