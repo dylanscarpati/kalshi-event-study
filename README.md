@@ -14,15 +14,15 @@ Kalshi's 15-minute Bitcoin contracts settle on a 60-second average of the CF Ben
 | Bullish | Full book, ~10 per second | Sequence ranges |
 | LMAX Digital | Full book, once per second | Consecutive timestamps |
 
-Recordings are checked daily for integrity breaks and for coverage of the measured windows (the 60 seconds before each quarter hour). Raw data is not distributed.
+Recordings are checked daily for integrity breaks and for coverage of the measured windows (the 60 seconds before each quarter hour). The value Kalshi settled each market on is stored alongside, from Kalshi's public API. Raw data is not distributed.
 
 ## Repository
 
 | Path | Contents |
 |---|---|
-| `recorder/` | Capture, file format and integrity checker, with tests against simulated exchanges |
+| `recorder/` | Capture, file format and integrity checker, with tests against simulated exchanges; Kalshi's published settlement values |
 | `engine/` | C++20 order-book reconstruction for all seven exchanges, sampled every second; integrity checks match the recorder's checker, and output is tested byte for byte against synthetic tapes |
-| `ops/` | Server deployment, health report, daily check |
+| `ops/` | Server deployment, health report, daily check, checksum-verified copy to a second machine |
 
 ```bash
 cmake --workflow --preset dev    # engine: build and test (CMake 3.25+, Ninja, zlib)
