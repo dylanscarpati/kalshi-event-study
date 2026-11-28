@@ -51,6 +51,21 @@ jobs:
       - name: The test tapes are what make_tapes.py writes, and every committed tape is synthetic
         run: python engine/tests/make_tapes.py --check
 
+  copy-script:
+    name: copy script (macos-15)
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install
+        run: pip install "pytest>=8,<9"
+      - name: ops/pull.sh works with the Mac's own bash, tar and checksum tool
+        run: |
+          /bin/bash --version | head -n 1
+          python -m pytest -q recorder/tests/test_ops_pull.py
+
   recorder:
     runs-on: ubuntu-24.04
     steps:
