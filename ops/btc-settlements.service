@@ -1,0 +1,25 @@
+# Fetches Kalshi's settlement values once and exits. Started every quarter hour by
+# btc-settlements.timer. Installed by ops/install.sh.
+[Unit]
+Description=Store Kalshi's settlement values
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+# "oneshot": the program runs to its end and stops; it is not kept running.
+Type=oneshot
+User=recorder
+Group=recorder
+WorkingDirectory=/opt/btc-recorder
+Environment=PYTHONUNBUFFERED=1
+ExecStart=/opt/btc-recorder/venv/bin/python /opt/btc-recorder/recorder/settlements.py --data-dir /data
+# Never competes with the recorders for the processor.
+Nice=15
+
+# It may write only under /data and may not gain privileges.
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+ReadWritePaths=/data
+MemoryMax=200M

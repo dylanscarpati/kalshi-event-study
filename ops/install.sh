@@ -36,7 +36,15 @@ install -m 755 "$src/ops/health.sh" "$app/health.sh"
 install -m 755 "$src/ops/check.sh" "$app/check.sh"
 
 install -m 644 "$src/ops/btc-recorder@.service" /etc/systemd/system/btc-recorder@.service
+install -m 644 "$src/ops/btc-settlements.service" /etc/systemd/system/btc-settlements.service
+install -m 644 "$src/ops/btc-settlements.timer" /etc/systemd/system/btc-settlements.timer
 systemctl daemon-reload
+
+# Kalshi's settlement values: fetched every quarter hour, and once now. A failure here (for
+# example Kalshi being unreachable) is reported but does not stop the recorders being updated.
+systemctl enable --now btc-settlements.timer >/dev/null 2>&1
+systemctl start btc-settlements.service ||
+  echo "warning: the settlement values could not be fetched; see: journalctl -u btc-settlements -n 20" >&2
 
 feeds=$("$app/venv/bin/python" "$app/recorder/recorder.py" --list)
 for feed in $feeds; do

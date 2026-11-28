@@ -26,6 +26,17 @@ for feed in $("$app/venv/bin/python" "$app/recorder/recorder.py" --list); do
 done
 
 echo
+# Kalshi's settlement values: how many are stored and how old the latest is.
+values=/data/kalshi/settlements.jsonl
+if [ -s "$values" ]; then
+  latest=$(tail -n 1 "$values" | sed -n 's/.*"close_time":"\([^"]*\)".*/\1/p')
+  age=$(( (now - $(date -u -d "$latest" +%s)) / 60 ))
+  echo "settlements: $(wc -l < "$values") stored, latest closed $latest ($age min ago), timer $(systemctl is-active btc-settlements.timer)"
+else
+  echo "settlements: none stored, timer $(systemctl is-active btc-settlements.timer)"
+fi
+
+echo
 df -h /data | awk 'NR==1 || NR==2'
 echo
 echo "clock: $(chronyc tracking 2>/dev/null | grep 'System time' || echo 'chrony not available')"

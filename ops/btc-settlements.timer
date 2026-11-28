@@ -1,0 +1,12 @@
+# Starts btc-settlements.service five minutes after every quarter hour, by which time Kalshi
+# has published the value of the market that just closed. Installed by ops/install.sh.
+[Unit]
+Description=Fetch Kalshi's settlement values every quarter hour
+
+[Timer]
+OnCalendar=*:05,20,35,50
+# If the server was off at a scheduled time, run once when it comes back.
+Persistent=true
+
+[Install]
+WantedBy=timers.target
