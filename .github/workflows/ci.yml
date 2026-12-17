@@ -61,7 +61,7 @@ jobs:
           python-version: "3.12"
       - name: Install
         run: pip install "pytest>=8,<9"
-      - name: ops/pull.sh works with the Mac's own bash, tar and checksum tool
+      - name: ops/pull.sh (copy and prune) works with the Mac's own bash, tar and checksum tool
         run: |
           /bin/bash --version | head -n 1
           python -m pytest -q recorder/tests/test_ops_pull.py
