@@ -12,6 +12,7 @@ import hashlib
 import os
 import stat
 import subprocess
+import time
 from pathlib import Path
 
 import pytest
@@ -204,3 +205,54 @@ def test_a_server_that_cannot_be_reached_is_an_error(pull, tmp_path):
     assert not (pull.destination / "MANIFEST.sha256").exists() or not manifest(
         pull.destination
     )
+
+
+def age(file: Path, days: float) -> None:
+    """Make a file look as if it was last written this many days ago."""
+    then = time.time() - days * 86400
+    os.utime(file, (then, then))
+
+
+def test_prune_deletes_only_verified_recordings_older_than_the_limit(pull, server):
+    old = FINISHED[:3]
+    for name in old:
+        age(server / name, 5)
+    result = pull("--prune")
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "freed on the server: 3 recording(s)" in result.stdout
+    for name in old:
+        assert not (server / name).exists()
+        assert (pull.destination / name).exists()  # the verified copy stays here
+    assert (server / FINISHED[3]).exists()  # verified, but newer than the limit
+    assert (server / "kraken/2026-11-23/kraken_20261123T000000Z.jsonl.gz").exists()
+    assert (server / "kalshi/settlements.jsonl").exists()
+    # A later run copies nothing again and deletes nothing more.
+    again = pull("--prune")
+    assert again.returncode == 0
+    assert "0 to copy" in again.stdout
+    assert "freed on the server: 0 recording(s)" in again.stdout
+
+
+def test_prune_keeps_an_old_file_that_was_never_copied(pull, server):
+    unfinished = "kraken/2026-11-23/kraken_20261123T000000Z.jsonl.gz"  # still being written
+    age(server / unfinished, 5)
+    assert pull("--prune").returncode == 0
+    assert (server / unfinished).exists()
+
+
+def test_prune_keeps_a_file_whose_checksum_no_longer_matches_the_copy(pull, server):
+    pull()
+    name = FINISHED[0]
+    add_file(server, name, "changed after it was copied")
+    age(server / name, 5)
+    result = pull("--prune")
+    assert (server / name).exists()
+    assert "checksum differs" in result.stderr
+
+
+def test_without_prune_old_files_stay_on_the_server(pull, server):
+    for name in FINISHED:
+        age(server / name, 30)
+    assert pull().returncode == 0
+    for name in FINISHED:
+        assert (server / name).exists()

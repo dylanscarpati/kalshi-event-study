@@ -22,7 +22,7 @@ Recordings are checked daily for integrity breaks and for coverage of the measur
 |---|---|
 | `recorder/` | Capture, file format and integrity checker, with tests against simulated exchanges; Kalshi's published settlement values |
 | `engine/` | C++20 order-book reconstruction for all seven exchanges, sampled every second; integrity checks match the recorder's checker, and output is tested byte for byte against synthetic tapes |
-| `ops/` | Server deployment, health report, daily check, checksum-verified copy to a second machine |
+| `ops/` | Server deployment, health report, daily check, checksum-verified copy to a second machine, run hourly on a Mac and freeing the server's disk once copies are verified |
 
 ```bash
 cmake --workflow --preset dev    # engine: build and test (CMake 3.25+, Ninja, zlib)
