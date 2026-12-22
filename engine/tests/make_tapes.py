@@ -15,7 +15,9 @@ contains one measured window (08:14:00 to 08:15:00).
 
 Because this script knows the true book, it also writes what the replay must output: every
 second's samples (expected.csv), what each file showed (expected_files.ndjson) and the CSV's
-FNV-1a hash (expected.fnv). That makes it the reference the engine is tested against (decision 5
+FNV-1a hash (expected.fnv). From the same books, the reference implementation of the index
+(analysis/index_reference.py, which needs NumPy) gives the index at each second
+(expected_index.csv) and the 60-second average (expected_averages.csv). That makes it the reference the engine is tested against (decision 5
 in the project log). The rules for the engine's states mirror engine/src/replay.cpp.
 
 Nothing here is recorded data. Every tape starts with a "synthetic" event, and --check rejects
@@ -36,6 +38,9 @@ import time
 import zlib
 from decimal import Decimal
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "analysis"))
+import index_reference  # noqa: E402
 
 SECOND = 10**9
 MS = 10**6
@@ -164,7 +169,8 @@ class Tape:
         self.bids: list[tuple[Decimal, Decimal]] = []
         self.asks: list[tuple[Decimal, Decimal]] = []
         self.open = True
-        self.last_wall = 0
+        self.last_wall = 0  # the last book message
+        self.last_message = 0  # the last message of any kind
         self.last_exchange = 0
         # Faults of the file itself.
         self.cut_off = (
@@ -188,6 +194,7 @@ class Tape:
         self, wall: int, raw: str, applied: bool = False, exchange_ns: int = 0
     ) -> None:
         self.count("messages")
+        self.last_message = wall
         if applied:
             self.last_wall = wall
             if exchange_ns:
@@ -238,6 +245,9 @@ class Tape:
                 self.open,
                 self.last_wall,
                 self.last_exchange,
+                self.bids,
+                self.asks,
+                self.last_message,
             )
         )
 
@@ -1001,26 +1011,16 @@ def lmax(rng: random.Random) -> list[Tape]:
 # ---------------------------------------------------------------------------------------------
 
 
-def sample_row(feed: str, tapes: list[Tape], s: int) -> str:
-    """One CSV row: mirrors Replay's sample() in engine/src/replay.cpp."""
-    second = s // SECOND
+def state_at(tapes: list[Tape], s: int) -> tuple[str, Tape, tuple] | None:
+    """The replay's state at second s, the tape it comes from and the engine's book there; mirrors
+    sample() in engine/src/replay.cpp. Nothing before the first record."""
     started = [t for t in tapes if t.walls[0] <= s]
     if not started:
-        return f"{second},{feed},no_data,,,,,0,0,0,0,0,0,0\n"
+        return None
     tape = started[-1]  # the last file whose first record has been applied
     i = bisect.bisect_right(tape.walls, s) - 1
-    (
-        best_bid,
-        best_ask,
-        n_bids,
-        n_asks,
-        crossed,
-        ready,
-        invalid,
-        open_,
-        last_wall,
-        last_exchange,
-    ) = tape.states[i]
+    record = tape.states[i]
+    ready, invalid, open_ = record[5:8]
     if tape.closed_ns is not None and tape.closed_ns <= s:
         state = "closed"
     elif tape.walls[-1] < s:
@@ -1033,6 +1033,18 @@ def sample_row(feed: str, tapes: list[Tape], s: int) -> str:
         state = "not_open"
     else:
         state = "ok"
+    return state, tape, record
+
+
+def sample_row(feed: str, tapes: list[Tape], s: int) -> str:
+    """One CSV row, as append_csv_rows() in engine/src/csv.cpp writes it."""
+    second = s // SECOND
+    at_s = state_at(tapes, s)
+    if at_s is None:
+        return f"{second},{feed},no_data,,,,,0,0,0,0,0,0,0\n"
+    state, tape, record = at_s
+    best_bid, best_ask, n_bids, n_asks, crossed = record[:5]
+    last_wall, last_exchange = record[8:10]
     breaks = [b for b in tape.breaks if b <= s]
     steps = [w for w in tape.steps if w <= s]
     gap = int(not tape.change_only and bool(breaks) and breaks[-1] > s - SECOND)
@@ -1055,6 +1067,57 @@ def expected_csv(all_tapes: dict[str, list[Tape]]) -> str:
             out.append(sample_row(feed, all_tapes[feed], s))
         s += SECOND
     return "".join(out)
+
+
+def expected_index(all_tapes: dict[str, list[Tape]]) -> tuple[str, str]:
+    """The index at each second and the 60-second averages: engine/src/csv.hpp has the columns."""
+
+    def levels(side) -> list[tuple[int, int]]:
+        return [(int(p * 10**8), int(q * 10**8)) for p, q in side]
+
+    walls = [w for tapes in all_tapes.values() for t in tapes for w in t.walls]
+    screen = index_reference.Screen()
+    rows = ["second,index,cap,spacing,depth,points,used\n"]
+    averages = ["close,average,values,exchanges,changed\n"]
+    recent: list[tuple[int, int | None, list[str]]] = []  # second, cents, exchanges used
+    for second in range(-(-min(walls) // SECOND), max(walls) // SECOND + 1):
+        books = []
+        for feed in FEEDS:
+            at_s = state_at(all_tapes[feed], second * SECOND)
+            if at_s is not None and at_s[0] == "ok":
+                bids, asks, last_message = at_s[2][10:]
+                books.append(
+                    index_reference.ExchangeBook(
+                        feed, levels(bids), levels(asks), last_message
+                    )
+                )
+        used = screen.usable(books, second * SECOND)
+        names = [b.name for b in used]
+        r = index_reference.calculate([(b.bids, b.asks) for b in used])
+        cents = None if r is None else r.cents
+        if r is None:
+            numbers = ",,,,"
+        else:
+            one = index_reference.ONE
+            numbers = (
+                f"{cents // 100}.{cents % 100:02d},{r.cap / one:.6f},{r.spacing / one:.6f},"
+                f"{r.depth / one:.6f},{r.points}"
+            )
+        rows.append(f"{second},{numbers},{'+'.join(names)}\n")
+        recent.append((second, cents, names))
+        if second % 900 == 0:
+            window = [r for r in recent if second - 60 < r[0] <= second]
+            values = [c for _, c, _ in window if c is not None]
+            average = ""
+            if len(values) == index_reference.WINDOW:
+                mean = index_reference.average_cents(values)
+                average = f"{mean // 100}.{mean % 100:02d}"
+            always = [f for f in FEEDS if all(f in names for _, _, names in window)]
+            changed = int(any(names != window[0][2] for _, _, names in window))
+            averages.append(
+                f"{second},{average},{len(values)},{'+'.join(always)},{changed}\n"
+            )
+    return "".join(rows), "".join(averages)
 
 
 def file_json(tape: Tape, newest: bool) -> str:
@@ -1117,6 +1180,9 @@ def build() -> dict[str, bytes]:
     files["expected.csv"] = csv
     files["expected.fnv"] = f"{fnv1a64(csv):016x}\n".encode()
     files["expected_files.ndjson"] = ("\n".join(summaries) + "\n").encode()
+    index, averages = expected_index(all_tapes)
+    files["expected_index.csv"] = index.encode()
+    files["expected_averages.csv"] = averages.encode()
     return files
 
 
@@ -1140,6 +1206,23 @@ def readable(data: bytes) -> bytes:
         return bytes(out)
 
 
+def same_numbers(want: bytes, have: bytes) -> bool:
+    """Equal cell by cell. The cap, spacing and depth, which have six decimals, may differ by one in
+    the last: they come from exp() and pow(), whose last digit may differ between machines."""
+    rows = [
+        [line.split(",") for line in data.decode().split("\n")] for data in (want, have)
+    ]
+    if [len(r) for r in rows[0]] != [len(r) for r in rows[1]]:
+        return False
+    for a, b in ((a, b) for r, q in zip(*rows) for a, b in zip(r, q)):
+        if a != b:
+            if not ("." in b and len(a.partition(".")[2]) == 6):
+                return False
+            if abs(Decimal(a) - Decimal(b)) > Decimal(1).scaleb(Decimal(a).as_tuple()[2]):
+                return False
+    return True
+
+
 def check(out_dir: Path) -> int:
     failures = []
     expected = build()
@@ -1157,6 +1240,9 @@ def check(out_dir: Path) -> int:
         elif name.endswith(".jsonl.gz"):
             if readable(want) != readable(have):
                 failures.append(f"{name}: content differs from what this script writes")
+        elif name in ("expected_index.csv", "expected_averages.csv"):
+            if not same_numbers(want, have):
+                failures.append(f"{name}: differs from what this script writes")
         elif want != have:
             failures.append(f"{name}: differs from what this script writes")
     # Every tape committed anywhere in the repository must be synthetic.

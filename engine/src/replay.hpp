@@ -39,6 +39,9 @@ struct Sample {
   bool clock_step = false;        // the wall clock jumped in the past second
   std::int64_t last_wall_ns = 0;  // when the latest book message was received; 0 if none
   std::int64_t last_exchange_ns = 0;  // the exchange's own time for it; 0 if none
+  // When the latest readable message of any kind was received, a heartbeat included; 0 if none.
+  // While the state is ok, the book is known to be valid as of this moment.
+  std::int64_t last_message_ns = 0;
 };
 
 // What one file showed, once it has been read to its end.

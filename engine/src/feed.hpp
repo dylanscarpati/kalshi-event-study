@@ -84,6 +84,8 @@ class Feed {
   // none yet. Both in ns since 1970 UTC.
   std::int64_t last_book_wall_ns() const { return last_book_wall_ns_; }
   std::int64_t last_exchange_ns() const { return last_exchange_ns_; }
+  // When the last readable message of any kind was received, a heartbeat included; 0 if none.
+  std::int64_t last_message_wall_ns() const { return last_message_wall_ns_; }
 
  protected:
   explicit Feed(bool change_only) : change_only_(change_only) {}
@@ -114,6 +116,7 @@ class Feed {
   bool change_only_;
   std::int64_t last_book_wall_ns_ = 0;
   std::int64_t last_exchange_ns_ = 0;
+  std::int64_t last_message_wall_ns_ = 0;
   std::optional<std::int64_t> clock_offset_ns_;  // wall_ns - mono_ns of the previous record
 };
 

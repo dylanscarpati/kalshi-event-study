@@ -48,6 +48,8 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+      - name: Install
+        run: pip install "numpy>=2,<3"
       - name: The test tapes are what make_tapes.py writes, and every committed tape is synthetic
         run: python engine/tests/make_tapes.py --check
 
@@ -66,7 +68,8 @@ jobs:
           /bin/bash --version | head -n 1
           python -m pytest -q recorder/tests/test_ops_pull.py
 
-  recorder:
+  python:
+    name: recorder and index reference
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
@@ -74,6 +77,6 @@ jobs:
         with:
           python-version: "3.12"
       - name: Install
-        run: pip install -r recorder/requirements.txt "pytest>=8,<9"
-      - name: Recorder tests
+        run: pip install -r recorder/requirements.txt "pytest>=8,<9" "numpy>=2,<3"
+      - name: Recorder tests, index reference tests, and the index cases are up to date
         run: python -m pytest -q

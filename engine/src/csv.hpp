@@ -6,6 +6,7 @@
 #include <string>
 #include <string_view>
 
+#include "index_series.hpp"
 #include "replay.hpp"
 
 namespace engine {
@@ -18,5 +19,16 @@ inline constexpr std::string_view kCsvHeader =
 
 // Appends the rows for one second.
 void append_csv_rows(std::string& out, std::int64_t second_ns, std::span<const Sample> samples);
+
+// One row per second: the index as published (to the cent), the size cap, spacing and utilized
+// depth in bitcoin, the number of points averaged, and the exchanges used, joined by "+". The
+// numbers are left empty if the index could not be calculated.
+inline constexpr std::string_view kIndexCsvHeader = "second,index,cap,spacing,depth,points,used\n";
+void append_index_row(std::string& out, const IndexSecond& second);
+
+// One row per quarter hour: the 60-second average in dollars (empty unless all 60 values exist),
+// how many of the 60 exist, the exchanges used at every second, and whether they changed.
+inline constexpr std::string_view kAverageCsvHeader = "close,average,values,exchanges,changed\n";
+void append_average_row(std::string& out, const SettlementAverage& average);
 
 }  // namespace engine

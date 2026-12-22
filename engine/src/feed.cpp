@@ -71,6 +71,7 @@ void Feed::handle(const Record& record) {
   try {
     simdjson::ondemand::document doc = parser_.iterate(record.body);
     on_message(wall_ns, doc);
+    last_message_wall_ns_ = wall_ns;
   } catch (const simdjson::simdjson_error& error) {
     broken(wall_ns, std::string("a message could not be read (") + error.what() + ")");
   } catch (const BadMessage& error) {

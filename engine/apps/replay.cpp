@@ -2,18 +2,24 @@
 // file showed in the same terms as recorder/check.py.
 //
 //   replay <data-dir> [--feed NAME]... [--from UTC] [--to UTC] [--csv PATH] [--files PATH]
+//          [--index PATH] [--averages PATH]
 //
 //   <data-dir>    the recorder's data folder, one folder per exchange
 //   --feed NAME   only these exchanges, in this order (default: all seven)
 //   --from --to   report only the seconds in this range, e.g. 2026-11-21T08:00:00Z
 //   --csv PATH    write one row per second per exchange (columns in engine/src/csv.hpp)
 //   --files PATH  write what each file showed, one JSON object per line
+//   --index PATH  write the index at each second
+//   --averages PATH  write the 60-second average before each quarter hour; without --index only
+//                    the seconds that enter an average are calculated, which is faster
 //
-// Exit code 0 means no problem was found; 1 means at least one is listed; 2 means bad usage.
+// Exit code 0 means no problem was found; 1 means at least one is listed; 2 means bad usage or an
+// output file that cannot be written.
 #include "replay.hpp"
 
 #include <array>
 #include <cstdio>
+#include <cstdlib>
 #include <fstream>
 #include <iostream>
 #include <map>
@@ -24,6 +30,7 @@
 
 #include "csv.hpp"
 #include "file_json.hpp"
+#include "index_series.hpp"
 #include "utc_time.hpp"
 
 namespace {
@@ -37,6 +44,8 @@ struct Options {
   std::optional<std::int64_t> to_ns;
   std::string csv_path;
   std::string files_path;
+  std::string index_path;
+  std::string averages_path;
 };
 
 std::optional<Options> parse_options(int argc, char** argv) {
@@ -57,6 +66,10 @@ std::optional<Options> parse_options(int argc, char** argv) {
       options.csv_path = argv[++i];
     } else if (arg == "--files" && has_value) {
       options.files_path = argv[++i];
+    } else if (arg == "--index" && has_value) {
+      options.index_path = argv[++i];
+    } else if (arg == "--averages" && has_value) {
+      options.averages_path = argv[++i];
     } else if (!arg.starts_with("--") && options.data_dir.empty()) {
       options.data_dir = arg;
     } else {
@@ -76,6 +89,21 @@ std::optional<Options> parse_options(int argc, char** argv) {
     }
   }
   return options;
+}
+
+// Opens a file and writes its header; without a path, a stream that is not open. Ends the program
+// if the file cannot be opened, before any tape is read.
+std::ofstream open_csv(const std::string& path, std::string_view header) {
+  std::ofstream out;
+  if (!path.empty()) {
+    out.open(path, std::ios::binary | std::ios::trunc);
+    if (!out) {
+      std::cerr << "cannot write " << path << '\n';
+      std::exit(2);
+    }
+    out << header;
+  }
+  return out;
 }
 
 // 1234567 as "1,234,567", as Python's {:,} writes it.
@@ -181,32 +209,49 @@ int main(int argc, char** argv) {
   const auto options = parse_options(argc, argv);
   if (!options) {
     std::cerr << "usage: replay <data-dir> [--feed NAME]... [--from UTC] [--to UTC]"
-                 " [--csv PATH] [--files PATH]\n";
+                 " [--csv PATH] [--files PATH] [--index PATH] [--averages PATH]\n";
     return 2;
   }
 
-  std::ofstream csv;
-  if (!options->csv_path.empty()) {
-    csv.open(options->csv_path, std::ios::binary | std::ios::trunc);
-    csv << engine::kCsvHeader;
-  }
+  std::ofstream csv = open_csv(options->csv_path, engine::kCsvHeader);
+  std::ofstream index = open_csv(options->index_path, engine::kIndexCsvHeader);
+  std::ofstream averages = open_csv(options->averages_path, engine::kAverageCsvHeader);
+  std::ofstream files_out = open_csv(options->files_path, "");
+  using Scope = engine::IndexSeries::Scope;
+  engine::IndexSeries series({}, index.is_open() ? Scope::all : Scope::windows);
   engine::Replay replay(options->data_dir, options->feeds);
   std::string rows;
-  replay.run(
-      [&](std::int64_t second_ns, std::span<const engine::Sample> samples) {
-        if (csv.is_open()) {
-          rows.clear();
-          engine::append_csv_rows(rows, second_ns, samples);
-          csv << rows;
-        }
-      },
-      options->from_ns, options->to_ns);
+  replay.run([&](std::int64_t second_ns, std::span<const engine::Sample> samples) {
+    // The replay gives every second, because the index's filters depend on earlier ones.
+    if ((options->from_ns && second_ns < *options->from_ns) ||
+        (options->to_ns && second_ns > *options->to_ns)) {
+      series.skip(second_ns, samples);
+      return;
+    }
+    if (csv.is_open()) {
+      rows.clear();
+      engine::append_csv_rows(rows, second_ns, samples);
+      csv << rows;
+    }
+    if (index.is_open() || averages.is_open()) {
+      const engine::IndexSeries::Step step = series.add(second_ns, samples);
+      if (index.is_open() && step.second) {
+        rows.clear();
+        engine::append_index_row(rows, *step.second);
+        index << rows;
+      }
+      if (averages.is_open() && step.average) {
+        rows.clear();
+        engine::append_average_row(rows, *step.average);
+        averages << rows;
+      }
+    }
+  });
 
   const std::vector<FileSummary> files = replay.summaries();
-  if (!options->files_path.empty()) {
-    std::ofstream out(options->files_path, std::ios::binary | std::ios::trunc);
+  if (files_out.is_open()) {
     for (const FileSummary& file : files) {
-      out << file_json(file) << '\n';
+      files_out << file_json(file) << '\n';
     }
   }
   return print_summary(*options, files);

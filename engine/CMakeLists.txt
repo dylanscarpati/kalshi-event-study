@@ -36,7 +36,9 @@ add_library(engine STATIC
   src/feeds/lmax.cpp
   src/replay.cpp
   src/csv.cpp
-  src/file_json.cpp)
+  src/file_json.cpp
+  src/index.cpp
+  src/index_series.cpp)
 target_include_directories(engine PUBLIC src)
 target_link_libraries(engine PUBLIC simdjson::simdjson ZLIB::ZLIB)
 engine_target(engine)
@@ -65,10 +67,15 @@ engine_test_executable(engine_tests
   tests/feeds_test.cpp
   tests/replay_test.cpp
   tests/golden_test.cpp
-  tests/review_test.cpp)
+  tests/review_test.cpp
+  tests/index_test.cpp
+  tests/index_series_test.cpp
+  tests/index_reference_test.cpp)
 # The golden test reads the synthetic tapes written by tests/make_tapes.py.
+# The index reference test also reads the cases written by analysis/make_index_cases.py.
 target_compile_definitions(engine_tests PRIVATE
-  ENGINE_TEST_TAPES="${CMAKE_CURRENT_SOURCE_DIR}/tests/tapes")
+  ENGINE_TEST_TAPES="${CMAKE_CURRENT_SOURCE_DIR}/tests/tapes"
+  ENGINE_TEST_INDEX_CASES="${CMAKE_CURRENT_SOURCE_DIR}/tests/index_cases.ndjson")
 gtest_discover_tests(engine_tests)
 
 # A test written before the code it tests goes in tests/red/. Those tests carry the label
@@ -76,6 +83,7 @@ gtest_discover_tests(engine_tests)
 file(GLOB red_sources CONFIGURE_DEPENDS tests/red/*.cpp)
 if(red_sources)
   engine_test_executable(engine_red_tests ${red_sources})
+  target_include_directories(engine_red_tests PRIVATE tests)
   gtest_discover_tests(engine_red_tests PROPERTIES LABELS red)
 endif()
 
@@ -83,7 +91,7 @@ endif()
 # Benchmarks (release preset only): ./build/release/engine/engine_bench
 # ---------------------------------------------------------------------------------------------
 if(ENGINE_BENCHMARKS)
-  add_executable(engine_bench bench/book_bench.cpp bench/replay_bench.cpp)
+  add_executable(engine_bench bench/book_bench.cpp bench/replay_bench.cpp bench/index_bench.cpp)
   target_link_libraries(engine_bench PRIVATE engine benchmark::benchmark_main)
   target_compile_definitions(engine_bench PRIVATE
     ENGINE_TEST_TAPES="${CMAKE_CURRENT_SOURCE_DIR}/tests/tapes")

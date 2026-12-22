@@ -137,6 +137,7 @@ class Replay::Cursor {
     out.clock_step = in_past_second(in.clock_step_ns, s);
     out.last_wall_ns = feed->last_book_wall_ns();
     out.last_exchange_ns = feed->last_exchange_ns();
+    out.last_message_ns = feed->last_message_wall_ns();
 
     const bool file_ended = feed == finished_.get();
     if (in.closed_ns && *in.closed_ns <= s) {
